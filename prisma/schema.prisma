@@ -1,0 +1,116 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  ADMIN
+  TECHNICIAN
+  LANDLORD
+}
+
+enum BillStatus {
+  PENDING
+  PAID
+  OVERDUE
+}
+
+model User {
+  id          String   @id @default(cuid())
+  phoneNumber String   @unique
+  password    String
+  role        UserRole
+  name        String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  createdBy   String?
+  creator     User?    @relation("UserCreator", fields: [createdBy], references: [id])
+  createdUsers User[]  @relation("UserCreator")
+  
+  // Relations
+  meters      Meter[]
+  bills       Bill[]
+  meterReadings MeterReading[]
+  
+  @@map("users")
+}
+
+model Meter {
+  id          String   @id @default(cuid())
+  meterNumber String   @unique
+  plotNumber  String
+  coordinates String?  // JSON string storing lat/lng
+  location    String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  
+  // Relations
+  landlordId  String
+  landlord    User     @relation(fields: [landlordId], references: [id])
+  readings    MeterReading[]
+  bills       Bill[]
+  
+  @@map("meters")
+}
+
+model MeterReading {
+  id            String    @id @default(cuid())
+  reading       Float
+  previousReading Float?
+  unitsConsumed  Float?
+  readingDate   DateTime  @default(now())
+  isHistorical  Boolean   @default(false)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  photoPath     String?
+  
+  // Relations
+  meterId     String
+  meter       Meter    @relation(fields: [meterId], references: [id])
+  technicianId String
+  technician  User     @relation(fields: [technicianId], references: [id])
+  bills       Bill[]
+  
+  @@map("meter_readings")
+}
+
+model Bill {
+  id            String     @id @default(cuid())
+  billNumber    String     @unique
+  unitsConsumed Float
+  ratePerUnit   Float      // KWh rate in Kenyan Shillings
+  totalAmount   Float      // Total in Kenyan Shillings
+  dueDate       DateTime
+  status        BillStatus @default(PENDING)
+  paidDate      DateTime?
+  createdAt     DateTime   @default(now())
+  updatedAt     DateTime   @updatedAt
+  
+  // Relations
+  meterId       String
+  meter         Meter      @relation(fields: [meterId], references: [id])
+  landlordId    String
+  landlord      User       @relation(fields: [landlordId], references: [id])
+  readingId     String
+  reading       MeterReading @relation(fields: [readingId], references: [id])
+  
+  @@map("bills")
+}
+
+model SystemSettings {
+  id          String   @id @default(cuid())
+  key         String   @unique
+  value       String
+  description String?
+  updatedAt   DateTime @updatedAt
+  
+  @@map("system_settings")
+}

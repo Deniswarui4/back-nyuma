@@ -1,0 +1,350 @@
+import { Response } from 'express';
+import fs from 'fs';
+import path from 'path';
+import sharp from 'sharp';
+import { PrismaClient, BillStatus } from '@prisma/client';
+import { body, validationResult } from 'express-validator';
+import { AuthRequest, MeterReadingData } from '../types';
+import { calculateBill, generateBillNumber } from '../utils/billing';
+
+const prisma = new PrismaClient();
+
+export const createReadingValidation = [
+  body('meterId').notEmpty().withMessage('Meter ID is required'),
+  body('reading').toFloat().isFloat({ min: 0 }).withMessage('Reading must be a positive number'),
+];
+
+export const createPreviousReadingValidation = [
+  body('meterId')
+    .notEmpty().withMessage('Meter ID is required')
+    .isString().withMessage('Meter ID must be a string'),
+  body('reading')
+    .notEmpty().withMessage('Reading is required')
+    .isNumeric().withMessage('Reading must be a number')
+    .toFloat()
+    .isFloat({ min: 0 }).withMessage('Reading must be a positive number'),
+  body('readingDate')
+    .notEmpty().withMessage('Reading date is required')
+    .isISO8601().withMessage('Reading date must be a valid date in ISO format'),
+  body('previousReading')
+    .optional()
+    .isNumeric().withMessage('Previous reading must be a number')
+    .toFloat()
+    .isFloat({ min: 0 }).withMessage('Previous reading must be a positive number')
+];
+
+export const createReading = async (req: AuthRequest, res: Response) => {
+  try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({ errors: errors.array() });
+    }
+
+    const { meterId, reading }: MeterReadingData = req.body;
+    const readingValue: number = typeof reading === 'number' ? reading : parseFloat(String(reading));
+    if (Number.isNaN(readingValue)) {
+      return res.status(400).json({ error: 'Reading must be a number' });
+    }
+
+    // Ensure photo file was uploaded
+    const file = (req as any).file as Express.Multer.File | undefined;
+    if (!file) {
+      return res.status(400).json({ error: 'Reading photo is required' });
+    }
+
+    // Verify meter exists
+    const meter = await prisma.meter.findUnique({
+      where: { id: meterId },
+      include: {
+        readings: {
+          take: 1,
+          orderBy: {
+            readingDate: 'desc',
+          },
+        },
+      },
+    });
+
+    if (!meter) {
+      return res.status(404).json({ error: 'Meter not found' });
+    }
+
+    const previousReading = meter.readings[0];
+    const previousReadingValue = previousReading?.reading || 0;
+
+    // Validate that new reading is not less than previous reading
+    if (readingValue < previousReadingValue) {
+      return res.status(400).json({ 
+        error: `Reading cannot be less than previous reading (${previousReadingValue})` 
+      });
+    }
+
+    const unitsConsumed = readingValue - previousReadingValue;
+
+    // Create the reading
+    // Optimize image: resize and convert to WebP
+    // For serverless environments, write to the /tmp directory
+    const optimizedDir = path.join('/tmp', 'uploads');
+    if (!fs.existsSync(optimizedDir)) {
+      fs.mkdirSync(optimizedDir, { recursive: true });
+    }
+    const filenameBase = `${Date.now()}-${Math.round(Math.random() * 1e9)}`;
+    const outputFilename = `${filenameBase}.webp`;
+    const outputPathAbs = path.join(optimizedDir, outputFilename);
+    await sharp(file.buffer)
+      .rotate()
+      .resize({ width: 1280, withoutEnlargement: true })
+      .webp({ quality: 78 })
+      .toFile(outputPathAbs);
+
+    const photoRelativePath = path.posix.join('uploads', outputFilename);
+
+    const meterReading = await prisma.meterReading.create({
+      data: {
+        meterId,
+        reading: readingValue,
+        previousReading: previousReadingValue,
+        unitsConsumed,
+        technicianId: req.user!.id,
+        photoPath: photoRelativePath,
+      },
+      include: {
+        meter: {
+          include: {
+            landlord: true,
+          },
+        },
+        technician: {
+          select: {
+            name: true,
+            phoneNumber: true,
+          },
+        },
+      },
+    });
+
+    // Get current KWh rate
+    const kwhRateSetting = await prisma.systemSettings.findUnique({
+      where: { key: 'kwh_rate' },
+    });
+    const currentRate = parseFloat(kwhRateSetting?.value || '25.0');
+
+    // Calculate bill if there's consumption
+    let bill = null;
+    if (unitsConsumed > 0) {
+      const billCalculation = calculateBill(readingValue, previousReadingValue, currentRate);
+      const dueDate = new Date();
+      dueDate.setDate(dueDate.getDate() + 30); // 30 days from now
+
+      bill = await prisma.bill.create({
+        data: {
+          billNumber: generateBillNumber(),
+          meterId,
+          landlordId: meter.landlordId,
+          readingId: meterReading.id,
+          unitsConsumed: billCalculation.unitsConsumed,
+          ratePerUnit: billCalculation.ratePerUnit,
+          totalAmount: billCalculation.totalAmount,
+          dueDate,
+          status: BillStatus.PENDING,
+        },
+      });
+    }
+
+    res.status(201).json({
+      message: 'Meter reading recorded successfully',
+      reading: meterReading,
+      bill: bill ? {
+        id: bill.id,
+        billNumber: bill.billNumber,
+        unitsConsumed: bill.unitsConsumed,
+        totalAmount: bill.totalAmount,
+        dueDate: bill.dueDate,
+      } : null,
+    });
+  } catch (error) {
+    console.error('Create reading error:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+};
+
+export const getReadings = async (req: AuthRequest, res: Response) => {
+  try {
+    const { meterId } = req.query;
+    const page = parseInt(req.query.page as string) || 1;
+    const limit = parseInt(req.query.limit as string) || 20;
+    const skip = (page - 1) * limit;
+
+    let whereClause: any = {};
+
+    if (meterId) {
+      whereClause.meterId = meterId as string;
+    }
+
+    const readings = await prisma.meterReading.findMany({
+      where: whereClause,
+      include: {
+        meter: {
+          include: {
+            landlord: true
+          }
+        },
+        technician: true
+      },
+      orderBy: {
+        readingDate: 'desc',
+      },
+      skip,
+      take: limit,
+    });
+
+    const total = await prisma.meterReading.count({ where: whereClause });
+
+    res.json({
+      data: readings,
+      pagination: {
+        page,
+        limit,
+        total,
+        pages: Math.ceil(total / limit),
+      },
+    });
+  } catch (error) {
+    console.error('Get readings error:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+};
+
+export const createPreviousReading = async (req: AuthRequest, res: Response) => {
+  try {
+    // Validation has already been handled by middleware
+    const { meterId, reading, readingDate, previousReading } = req.body;
+    
+    // Values are already validated and converted to numbers by the middleware
+    const readingValue = Number(reading);
+    let previousReadingValue = previousReading !== undefined ? Number(previousReading) : undefined;
+
+    // Verify meter exists
+    const meter = await prisma.meter.findUnique({
+      where: { id: meterId },
+      include: {
+        landlord: true,
+      },
+    });
+
+    if (!meter) {
+      return res.status(404).json({ error: 'Meter not found' });
+    }
+
+    // If previousReading is not provided, try to get the most recent reading before the specified date
+    if (previousReadingValue === undefined) {
+      const previousReadings = await prisma.meterReading.findMany({
+        where: {
+          meterId,
+          readingDate: {
+            lt: new Date(readingDate)
+          },
+          // Only consider non-historical readings when auto-calculating previous reading
+          isHistorical: false
+        },
+        orderBy: {
+          readingDate: 'desc',
+        },
+        take: 1
+      });
+      
+      if (previousReadings.length > 0) {
+        previousReadingValue = previousReadings[0].reading;
+        
+        // Validate that the new reading is not less than the previous reading
+        if (readingValue < previousReadingValue) {
+          return res.status(400).json({ 
+            error: `New reading (${readingValue}) cannot be less than the previous reading (${previousReadingValue})` 
+          });
+        }
+      } else {
+        // If no previous readings found, set to 0
+        previousReadingValue = 0;
+      }
+    }
+
+    const unitsConsumed = readingValue - (previousReadingValue || 0);
+
+    // Create the reading
+    const meterReading = await prisma.meterReading.create({
+      data: {
+        meterId,
+        reading: readingValue,
+        readingDate: new Date(readingDate),
+        previousReading: previousReadingValue,
+        unitsConsumed: Math.max(0, unitsConsumed), // Ensure non-negative
+        technicianId: req.user!.id,
+        isHistorical: true, // Mark as historical/backdated reading
+      },
+      include: {
+        meter: {
+          include: {
+            landlord: true,
+          },
+        },
+        technician: {
+          select: {
+            name: true,
+            phoneNumber: true,
+          },
+        },
+      },
+    });
+
+    res.status(201).json({
+      message: 'Previous meter reading recorded successfully',
+      reading: meterReading,
+    });
+  } catch (error) {
+    console.error('Create previous reading error:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+};
+
+export const getReading = async (req: AuthRequest, res: Response) => {
+  try {
+    const { id } = req.params;
+
+    const reading = await prisma.meterReading.findUnique({
+      where: { id },
+      include: {
+        meter: {
+          select: {
+            meterNumber: true,
+            plotNumber: true,
+            coordinates: true,
+            location: true,
+            landlord: {
+              select: {
+                id: true,
+                name: true,
+                phoneNumber: true,
+              },
+            },
+          },
+        },
+        technician: {
+          select: {
+            name: true,
+            phoneNumber: true,
+          },
+        },
+        bills: true,
+      },
+    });
+
+    if (!reading) {
+      return res.status(404).json({ error: 'Reading not found' });
+    }
+
+    res.json({ reading });
+  } catch (error) {
+    console.error('Get reading error:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+};
