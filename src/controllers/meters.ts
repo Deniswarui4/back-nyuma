@@ -89,7 +89,14 @@ export const getAllMeters = async (req: AuthRequest, res: Response, next: NextFu
 
     const meters = await prisma.meter.findMany({
       where: whereClause,
-      include: {
+      select: {
+        id: true,
+        meterNumber: true,
+        plotNumber: true,
+        coordinates: true,
+        location: true,
+        isActive: true,
+        createdAt: true,
         landlord: {
           select: {
             id: true,

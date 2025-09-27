@@ -200,8 +200,13 @@ export const getReadings = async (req: AuthRequest, res: Response, next: NextFun
 
     const total = await prisma.meterReading.count({ where: whereClause });
 
+    const readingsWithHandledNulls = readings.map(reading => ({
+      ...reading,
+      photoPath: reading.photoPath || ''
+    }));
+
     res.json({
-      data: readings,
+      data: readingsWithHandledNulls,
       pagination: {
         page,
         limit,
