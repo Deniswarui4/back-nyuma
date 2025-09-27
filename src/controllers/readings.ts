@@ -1,4 +1,4 @@
-import { Response } from 'express';
+import { Response, NextFunction } from 'express';
 import fs from 'fs';
 import path from 'path';
 import sharp from 'sharp';
@@ -168,7 +168,7 @@ export const createReading = async (req: AuthRequest, res: Response) => {
   }
 };
 
-export const getReadings = async (req: AuthRequest, res: Response) => {
+export const getReadings = async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const { meterId } = req.query;
     const page = parseInt(req.query.page as string) || 1;
@@ -210,8 +210,7 @@ export const getReadings = async (req: AuthRequest, res: Response) => {
       },
     });
   } catch (error) {
-    console.error('Get readings error:', error);
-    res.status(500).json({ error: 'Internal server error' });
+    next(error);
   }
 };
 

@@ -1,4 +1,4 @@
-import { Response } from 'express';
+import { Response, NextFunction } from 'express';
 import { PrismaClient, UserRole } from '@prisma/client';
 import { body, validationResult } from 'express-validator';
 import { AuthRequest, MeterData } from '../types';
@@ -72,7 +72,9 @@ export const createMeter = async (req: AuthRequest, res: Response) => {
   }
 };
 
-export const getAllMeters = async (req: AuthRequest, res: Response) => {
+
+
+export const getAllMeters = async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const { landlordId } = req.query;
     
@@ -109,8 +111,7 @@ export const getAllMeters = async (req: AuthRequest, res: Response) => {
 
     res.json({ meters });
   } catch (error) {
-    console.error('Get all meters error:', error);
-    res.status(500).json({ error: 'Internal server error' });
+    next(error);
   }
 };
 
