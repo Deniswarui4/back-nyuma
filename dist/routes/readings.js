@@ -5,16 +5,10 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 const express_1 = require("express");
 const multer_1 = __importDefault(require("multer"));
-const path_1 = __importDefault(require("path"));
-const fs_1 = __importDefault(require("fs"));
 const auth_1 = require("../middlewares/auth");
 const readings_1 = require("../controllers/readings");
 const router = (0, express_1.Router)();
 // Multer config
-const uploadsDir = path_1.default.join(__dirname, '..', '..', 'uploads');
-if (!fs_1.default.existsSync(uploadsDir)) {
-    fs_1.default.mkdirSync(uploadsDir, { recursive: true });
-}
 // Use memory storage; we'll process and write optimized images in controller
 const storage = multer_1.default.memoryStorage();
 const fileFilter = (req, file, cb) => {

@@ -16,10 +16,22 @@ exports.createReadingValidation = [
     (0, express_validator_1.body)('reading').toFloat().isFloat({ min: 0 }).withMessage('Reading must be a positive number'),
 ];
 exports.createPreviousReadingValidation = [
-    (0, express_validator_1.body)('meterId').notEmpty().withMessage('Meter ID is required'),
-    (0, express_validator_1.body)('reading').toFloat().isFloat({ min: 0 }).withMessage('Reading must be a positive number'),
-    (0, express_validator_1.body)('readingDate').isISO8601().withMessage('Reading date must be a valid date'),
-    (0, express_validator_1.body)('previousReading').optional().isFloat({ min: 0 }).withMessage('Previous reading must be a positive number'),
+    (0, express_validator_1.body)('meterId')
+        .notEmpty().withMessage('Meter ID is required')
+        .isString().withMessage('Meter ID must be a string'),
+    (0, express_validator_1.body)('reading')
+        .notEmpty().withMessage('Reading is required')
+        .isNumeric().withMessage('Reading must be a number')
+        .toFloat()
+        .isFloat({ min: 0 }).withMessage('Reading must be a positive number'),
+    (0, express_validator_1.body)('readingDate')
+        .notEmpty().withMessage('Reading date is required')
+        .isISO8601().withMessage('Reading date must be a valid date in ISO format'),
+    (0, express_validator_1.body)('previousReading')
+        .optional()
+        .isNumeric().withMessage('Previous reading must be a number')
+        .toFloat()
+        .isFloat({ min: 0 }).withMessage('Previous reading must be a positive number')
 ];
 const createReading = async (req, res) => {
     try {
@@ -63,7 +75,8 @@ const createReading = async (req, res) => {
         const unitsConsumed = readingValue - previousReadingValue;
         // Create the reading
         // Optimize image: resize and convert to WebP
-        const optimizedDir = path_1.default.join(__dirname, '..', '..', 'uploads');
+        // For serverless environments, write to the /tmp directory
+        const optimizedDir = path_1.default.join('/tmp', 'uploads');
         if (!fs_1.default.existsSync(optimizedDir)) {
             fs_1.default.mkdirSync(optimizedDir, { recursive: true });
         }
@@ -142,7 +155,7 @@ const createReading = async (req, res) => {
     }
 };
 exports.createReading = createReading;
-const getReadings = async (req, res) => {
+const getReadings = async (req, res, next) => {
     try {
         const { meterId } = req.query;
         const page = parseInt(req.query.page) || 1;
@@ -154,25 +167,22 @@ const getReadings = async (req, res) => {
         }
         const readings = await prisma.meterReading.findMany({
             where: whereClause,
-            include: {
+            select: {
+                id: true,
+                reading: true,
+                previousReading: true,
+                unitsConsumed: true,
+                readingDate: true,
+                isHistorical: true,
+                createdAt: true,
+                updatedAt: true,
+                photoPath: true,
                 meter: {
-                    select: {
-                        meterNumber: true,
-                        plotNumber: true,
-                        landlord: {
-                            select: {
-                                name: true,
-                                phoneNumber: true,
-                            },
-                        },
-                    },
+                    include: {
+                        landlord: true
+                    }
                 },
-                technician: {
-                    select: {
-                        name: true,
-                        phoneNumber: true,
-                    },
-                },
+                technician: true
             },
             orderBy: {
                 readingDate: 'desc',
@@ -181,8 +191,12 @@ const getReadings = async (req, res) => {
             take: limit,
         });
         const total = await prisma.meterReading.count({ where: whereClause });
+        const readingsWithHandledNulls = readings.map(reading => ({
+            ...reading,
+            photoPath: reading.photoPath || ''
+        }));
         res.json({
-            readings,
+            data: readingsWithHandledNulls,
             pagination: {
                 page,
                 limit,
@@ -192,22 +206,17 @@ const getReadings = async (req, res) => {
         });
     }
     catch (error) {
-        console.error('Get readings error:', error);
-        res.status(500).json({ error: 'Internal server error' });
+        next(error);
     }
 };
 exports.getReadings = getReadings;
 const createPreviousReading = async (req, res) => {
     try {
-        const errors = (0, express_validator_1.validationResult)(req);
-        if (!errors.isEmpty()) {
-            return res.status(400).json({ errors: errors.array() });
-        }
+        // Validation has already been handled by middleware
         const { meterId, reading, readingDate, previousReading } = req.body;
-        const readingValue = typeof reading === 'number' ? reading : parseFloat(String(reading));
-        if (Number.isNaN(readingValue)) {
-            return res.status(400).json({ error: 'Reading must be a number' });
-        }
+        // Values are already validated and converted to numbers by the middleware
+        const readingValue = Number(reading);
+        let previousReadingValue = previousReading !== undefined ? Number(previousReading) : undefined;
         // Verify meter exists
         const meter = await prisma.meter.findUnique({
             where: { id: meterId },
@@ -219,14 +228,15 @@ const createPreviousReading = async (req, res) => {
             return res.status(404).json({ error: 'Meter not found' });
         }
         // If previousReading is not provided, try to get the most recent reading before the specified date
-        let previousReadingValue = previousReading;
         if (previousReadingValue === undefined) {
             const previousReadings = await prisma.meterReading.findMany({
                 where: {
                     meterId,
                     readingDate: {
                         lt: new Date(readingDate)
-                    }
+                    },
+                    // Only consider non-historical readings when auto-calculating previous reading
+                    isHistorical: false
                 },
                 orderBy: {
                     readingDate: 'desc',
@@ -235,8 +245,15 @@ const createPreviousReading = async (req, res) => {
             });
             if (previousReadings.length > 0) {
                 previousReadingValue = previousReadings[0].reading;
+                // Validate that the new reading is not less than the previous reading
+                if (readingValue < previousReadingValue) {
+                    return res.status(400).json({
+                        error: `New reading (${readingValue}) cannot be less than the previous reading (${previousReadingValue})`
+                    });
+                }
             }
             else {
+                // If no previous readings found, set to 0
                 previousReadingValue = 0;
             }
         }
@@ -251,6 +268,7 @@ const createPreviousReading = async (req, res) => {
                 unitsConsumed: Math.max(0, unitsConsumed), // Ensure non-negative
                 technicianId: req.user.id,
                 isHistorical: true, // Mark as historical/backdated reading
+                photoPath: null, // Historical readings don't have photos
             },
             include: {
                 meter: {

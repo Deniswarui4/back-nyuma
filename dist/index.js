@@ -29,7 +29,8 @@ app.use((0, morgan_1.default)('combined')); // Logging
 app.use(express_1.default.json({ limit: '10mb' })); // Parse JSON bodies
 app.use(express_1.default.urlencoded({ extended: true })); // Parse URL-encoded bodies
 // Static file serving for uploads
-const uploadsDir = path_1.default.join(__dirname, '..', 'uploads');
+// In serverless environments, this will be /tmp/uploads
+const uploadsDir = path_1.default.join('/tmp', 'uploads');
 app.use('/uploads', (req, res, next) => {
     res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
     next();

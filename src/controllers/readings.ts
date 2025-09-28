@@ -183,7 +183,16 @@ export const getReadings = async (req: AuthRequest, res: Response, next: NextFun
 
     const readings = await prisma.meterReading.findMany({
       where: whereClause,
-      include: {
+      select: {
+        id: true,
+        reading: true,
+        previousReading: true,
+        unitsConsumed: true,
+        readingDate: true,
+        isHistorical: true,
+        createdAt: true,
+        updatedAt: true,
+        photoPath: true,
         meter: {
           include: {
             landlord: true
@@ -284,6 +293,7 @@ export const createPreviousReading = async (req: AuthRequest, res: Response) => 
         unitsConsumed: Math.max(0, unitsConsumed), // Ensure non-negative
         technicianId: req.user!.id,
         isHistorical: true, // Mark as historical/backdated reading
+        photoPath: null, // Historical readings don't have photos
       },
       include: {
         meter: {

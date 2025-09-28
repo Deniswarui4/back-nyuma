@@ -64,7 +64,7 @@ const createMeter = async (req, res) => {
     }
 };
 exports.createMeter = createMeter;
-const getAllMeters = async (req, res) => {
+const getAllMeters = async (req, res, next) => {
     try {
         const { landlordId } = req.query;
         let whereClause = { isActive: true };
@@ -77,7 +77,14 @@ const getAllMeters = async (req, res) => {
         }
         const meters = await prisma.meter.findMany({
             where: whereClause,
-            include: {
+            select: {
+                id: true,
+                meterNumber: true,
+                plotNumber: true,
+                coordinates: true,
+                location: true,
+                isActive: true,
+                createdAt: true,
                 landlord: {
                     select: {
                         id: true,
@@ -99,8 +106,7 @@ const getAllMeters = async (req, res) => {
         res.json({ meters });
     }
     catch (error) {
-        console.error('Get all meters error:', error);
-        res.status(500).json({ error: 'Internal server error' });
+        next(error);
     }
 };
 exports.getAllMeters = getAllMeters;
