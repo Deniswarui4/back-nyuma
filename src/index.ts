@@ -42,6 +42,7 @@ app.get('/health', (req, res) => {
     status: 'ok',
     message: 'Electricity Billing System API is running',
     timestamp: new Date().toISOString(),
+    version: '1.0.2-fixed',
   });
 });
 
