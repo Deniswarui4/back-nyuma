@@ -23,29 +23,30 @@
 
 ## Deployment Steps
 
-### Step 1: Fix Production Database
-Run the SQL script on your production database:
-```sql
--- Run the contents of scripts/fix-production-db.sql
+### Step 1: Fix Database Connection Timeout Issue
+The deployment was failing due to Prisma migration timeouts. We've separated the migration from the build process.
+
+### Step 2: Deploy Code First (Without Migrations)
+```bash
+# The build script now only generates Prisma client and compiles TypeScript
+# Migrations are handled separately to avoid timeouts
+
+git add .
+git commit -m "Fix deployment timeout issues"
+git push
 ```
 
-### Step 2: Rebuild and Deploy
+### Step 3: Run Database Migrations Separately
+After the code is deployed, run migrations manually:
 ```bash
-# 1. Clean build
-rm -rf dist/
-rm -rf node_modules/
+# Option 1: Run the migration script locally
+node scripts/migrate-production.js
 
-# 2. Fresh install
-npm install
+# Option 2: Run Prisma migrate directly with longer timeout
+DATABASE_TIMEOUT=60000 npx prisma migrate deploy
 
-# 3. Generate Prisma client
-npx prisma generate
-
-# 4. Build
-npm run build
-
-# 5. Deploy to Vercel
-# Make sure to redeploy completely, not just update
+# Option 3: Run the SQL fix script directly on your database
+# Use the contents of scripts/fix-production-db.sql
 ```
 
 ### Step 3: Verify Deployment
