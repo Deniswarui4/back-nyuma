@@ -46,11 +46,7 @@ export const createReading = async (req: AuthRequest, res: Response) => {
       return res.status(400).json({ error: 'Reading must be a number' });
     }
 
-    // Ensure photo file was uploaded
     const file = (req as any).file as Express.Multer.File | undefined;
-    if (!file) {
-      return res.status(400).json({ error: 'Reading photo is required' });
-    }
 
     // Verify meter exists
     const meter = await prisma.meter.findUnique({
@@ -81,23 +77,22 @@ export const createReading = async (req: AuthRequest, res: Response) => {
 
     const unitsConsumed = readingValue - previousReadingValue;
 
-    // Create the reading
-    // Optimize image: resize and convert to WebP
-    // For serverless environments, write to the /tmp directory
-    const optimizedDir = path.join('/tmp', 'uploads');
-    if (!fs.existsSync(optimizedDir)) {
-      fs.mkdirSync(optimizedDir, { recursive: true });
+    let photoRelativePath: string | null = null;
+    if (file) {
+      const optimizedDir = path.join('/tmp', 'uploads');
+      if (!fs.existsSync(optimizedDir)) {
+        fs.mkdirSync(optimizedDir, { recursive: true });
+      }
+      const filenameBase = `${Date.now()}-${Math.round(Math.random() * 1e9)}`;
+      const outputFilename = `${filenameBase}.webp`;
+      const outputPathAbs = path.join(optimizedDir, outputFilename);
+      await sharp(file.buffer)
+        .rotate()
+        .resize({ width: 1280, withoutEnlargement: true })
+        .webp({ quality: 78 })
+        .toFile(outputPathAbs);
+      photoRelativePath = path.posix.join('uploads', outputFilename);
     }
-    const filenameBase = `${Date.now()}-${Math.round(Math.random() * 1e9)}`;
-    const outputFilename = `${filenameBase}.webp`;
-    const outputPathAbs = path.join(optimizedDir, outputFilename);
-    await sharp(file.buffer)
-      .rotate()
-      .resize({ width: 1280, withoutEnlargement: true })
-      .webp({ quality: 78 })
-      .toFile(outputPathAbs);
-
-    const photoRelativePath = path.posix.join('uploads', outputFilename);
 
     const meterReading = await prisma.meterReading.create({
       data: {
@@ -359,6 +354,112 @@ export const getReading = async (req: AuthRequest, res: Response) => {
     res.json({ reading });
   } catch (error) {
     console.error('Get reading error:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+};
+
+export const updateReading = async (req: AuthRequest, res: Response) => {
+  try {
+    const { id } = req.params;
+    const { reading: newReading, readingDate } = req.body;
+
+    if (!newReading || !readingDate) {
+      return res.status(400).json({ error: 'Reading value and date are required' });
+    }
+
+    const readingValue = parseFloat(newReading);
+    if (isNaN(readingValue) || readingValue < 0) {
+      return res.status(400).json({ error: 'Reading must be a valid positive number' });
+    }
+
+    // Check if reading exists
+    const existingReading = await prisma.meterReading.findUnique({
+      where: { id },
+      include: {
+        meter: true,
+        technician: true,
+      },
+    });
+
+    if (!existingReading) {
+      return res.status(404).json({ error: 'Reading not found' });
+    }
+
+    // Check permissions: Admin can edit any reading, Technician can only edit their own
+    if (req.user?.role !== 'ADMIN' && existingReading.technicianId !== req.user?.id) {
+      return res.status(403).json({ error: 'You can only edit your own readings' });
+    }
+
+    // Update the reading
+    const updatedReading = await prisma.meterReading.update({
+      where: { id },
+      data: {
+        reading: readingValue,
+        readingDate: new Date(readingDate),
+        // Recalculate units consumed if needed
+        unitsConsumed: readingValue - (existingReading.previousReading || 0),
+      },
+      include: {
+        meter: {
+          include: {
+            landlord: true,
+          },
+        },
+        technician: {
+          select: {
+            name: true,
+            phoneNumber: true,
+          },
+        },
+      },
+    });
+
+    res.json({
+      message: 'Reading updated successfully',
+      reading: updatedReading,
+    });
+  } catch (error) {
+    console.error('Update reading error:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+};
+
+export const deleteReading = async (req: AuthRequest, res: Response) => {
+  try {
+    const { id } = req.params;
+
+    // Check if reading exists
+    const existingReading = await prisma.meterReading.findUnique({
+      where: { id },
+      include: {
+        bills: true,
+      },
+    });
+
+    if (!existingReading) {
+      return res.status(404).json({ error: 'Reading not found' });
+    }
+
+    // Only admins can delete readings
+    if (req.user?.role !== 'ADMIN') {
+      return res.status(403).json({ error: 'Only administrators can delete readings' });
+    }
+
+    // Delete associated bills first (if any)
+    if (existingReading.bills && existingReading.bills.length > 0) {
+      await prisma.bill.deleteMany({
+        where: { readingId: id },
+      });
+    }
+
+    // Delete the reading
+    await prisma.meterReading.delete({
+      where: { id },
+    });
+
+    res.json({ message: 'Reading deleted successfully' });
+  } catch (error) {
+    console.error('Delete reading error:', error);
     res.status(500).json({ error: 'Internal server error' });
   }
 };

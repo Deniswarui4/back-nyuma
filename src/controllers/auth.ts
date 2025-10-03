@@ -197,7 +197,7 @@ export const resetUserPassword = async (req: AuthRequest, res: Response) => {
 export const updateUser = async (req: AuthRequest, res: Response) => {
   try {
     const { userId } = req.params;
-    const { name, role } = req.body;
+    const { name, role, phoneNumber } = req.body;
     
     const user = await prisma.user.findUnique({
       where: { id: userId },
@@ -212,6 +212,7 @@ export const updateUser = async (req: AuthRequest, res: Response) => {
       data: {
         name: name || user.name,
         role: role || user.role,
+        phoneNumber: phoneNumber || user.phoneNumber,
       },
       select: {
         id: true,

@@ -9,6 +9,8 @@ import {
   createPreviousReadingValidation,
   getReadings,
   getReading,
+  updateReading,
+  deleteReading,
 } from '../controllers/readings';
 
 const router = Router();
@@ -52,5 +54,11 @@ router.post(
   createPreviousReadingValidation,
   createPreviousReading
 );
+
+// Update reading (Technicians can edit their own, Admins can edit any)
+router.put('/:id', technicianOrAdmin, updateReading);
+
+// Delete reading (Admin only)
+router.delete('/:id', technicianOrAdmin, deleteReading);
 
 export default router;
